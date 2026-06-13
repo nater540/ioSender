@@ -29,7 +29,11 @@ namespace CNC.Controls
         {
             InitializeComponent();
 
-            tsw.Click += tsw_Click;
+            // The vendored ToggleSwitch control raises Checked/Unchecked rather than Click;
+            // every click toggles state, so subscribing to both preserves the original
+            // "fire on toggle" semantics of this wrapper's Click event.
+            tsw.Checked += tsw_Click;
+            tsw.Unchecked += tsw_Click;
         }
 
         private void tsw_Click(object sender, RoutedEventArgs e)

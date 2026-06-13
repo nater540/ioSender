@@ -2526,26 +2526,13 @@ namespace CNC.GCode
             }
             else
             {
-                double sweep;
                 double x1 = Math.Min(start[plane.Axis0], end[plane.Axis0]);
                 double y1 = Math.Min(start[plane.Axis1], end[plane.Axis1]);
                 double x2 = Math.Max(start[plane.Axis0], end[plane.Axis0]);
                 double y2 = Math.Max(start[plane.Axis1], end[plane.Axis1]);
 
-                // Fix semantics, if the angle ends at 0 it really should end at 360.
-                //if (endAngle == 0d)
-                //    endAngle = Math.PI * 2d;
-
-                //if (startAngle == Math.PI * 2d)
-                //    startAngle = 0d;
-
-                // Calculate distance along arc.
-                if (!IsClocwise && endAngle < startAngle)
-                    sweep = ((Math.PI * 2d - startAngle) + endAngle);
-                else if (IsClocwise && endAngle > startAngle)
-                    sweep = ((Math.PI * 2d - endAngle) + startAngle);
-                else
-                    sweep = Math.Abs(endAngle - startAngle);
+                // Calculate distance along arc (shared convention, see GetSweepAngle).
+                double sweep = GetSweepAngle(plane, start, isRelative);
 
                 bbox.AddPoint(plane, x1, y1, z1);
                 bbox.AddPoint(plane, x2, y2, z2);
@@ -2621,6 +2608,27 @@ namespace CNC.GCode
                 GetCenter(plane, start, isRelative);
 
             return getAngle(center, end[plane.Axis0], end[plane.Axis1]);
+        }
+
+        /// <summary>
+        /// Swept angle (radians) of the arc from start to end, accounting for direction and
+        /// wrap. A start angle equal to the end angle is treated as a full circle (2*pi).
+        /// Shared by the bounding-box and job-time-estimate code so the convention lives once.
+        /// </summary>
+        public double GetSweepAngle(GCPlane plane, double[] start, bool isRelative = false)
+        {
+            double startAngle = GetStartAngle(plane, start, isRelative);
+            double endAngle = GetEndAngle(plane, start, isRelative);
+            double twoPi = Math.PI * 2d;
+
+            if (startAngle == endAngle)
+                return twoPi;
+            if (!IsClocwise && endAngle < startAngle)
+                return (twoPi - startAngle) + endAngle;
+            if (IsClocwise && endAngle > startAngle)
+                return (twoPi - endAngle) + startAngle;
+
+            return Math.Abs(endAngle - startAngle);
         }
 
         /*

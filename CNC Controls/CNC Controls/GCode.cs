@@ -113,6 +113,15 @@ namespace CNC.Controls
         public ObservableCollection<GCodeBlock> Data { get { return Program.Blocks; } }
         public int Blocks { get { return Program.Blocks.Count; } }
         public List<GCodeToken> Tokens { get { return Program.Tokens; } }
+
+        // Estimated run time for the loaded program (see CNC.Core.JobTimeEstimator).
+        public double EstimatedSeconds { get { return Program.Estimate.TotalSeconds; } }
+        public System.TimeSpan EstimatedRunTime { get { return Program.Estimate.EstimatedRunTime; } }
+        public bool HasEstimate { get { return Program.Estimate.HasEstimate; } }
+        public bool HasUsableTimeProfile { get { return Program.Estimate.HasUsableProfile; } }
+        public bool RapidRatesKnown { get { return Program.Estimate.RapidRatesKnown; } }
+        public double EstimatedSecondsAtLine(uint line) { return Program.Estimate.SecondsAtLine(line); }
+        public void RecomputeEstimate() { Program.RecomputeEstimate(); }
         public Queue<string> Commands { get { return Program.commands; } }
         public GCodeParser Parser { get { return Program.Parser; } }
 

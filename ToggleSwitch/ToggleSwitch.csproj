@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Vendored copy of the WPF ToggleSwitch control from
+    https://github.com/ejensen/toggle-switch-control (Common/*.cs + Themes/Generic.xaml).
+    Brought in-repo during the .NET 10 migration to replace the external
+    ..\..\toggle-switch-control-master\WPF\ToggleSwitch\bin\Release\ToggleSwitch.dll HintPath.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>ToggleSwitch</AssemblyName>
+    <RootNamespace>ToggleSwitch</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+</Project>

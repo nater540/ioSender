@@ -3395,6 +3395,8 @@ namespace CNC.Core
 
         public static bool IsPaused { get { return paused; } }
 
+        public static TimeSpan Elapsed { get { return stopWatch.Elapsed; } }
+
         public static bool Pause
         {
             get

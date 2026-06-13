@@ -126,6 +126,34 @@ namespace CNC.Core
         public GcodeBoundingBox BoundingBox { get; private set; } = new GcodeBoundingBox();
         public GCodeParser Parser { get; private set; } = new GCodeParser();
 
+        // Estimated run time, computed during the load-time emulator pass (see AddBlock/End).
+        public JobTimeEstimator Estimate { get; private set; } = new JobTimeEstimator();
+        public double EstimatedSeconds { get { return Estimate.TotalSeconds; } }
+        public TimeSpan EstimatedRunTime { get { return Estimate.EstimatedRunTime; } }
+
+        /// <summary>
+        /// Re-runs the time-estimate pass over the already-parsed tokens. Used when the estimate
+        /// was first computed before the controller's max-rate settings ($110-$112) were known
+        /// (a file opened before connecting), so rapid moves would otherwise count as zero time.
+        /// </summary>
+        public void RecomputeEstimate()
+        {
+            if (!Loaded)
+                return;
+
+            Estimate.Reset();
+
+            GCodeEmulator emu = new GCodeEmulator(true);
+            foreach (var cmd in emu.Execute(Tokens))
+                Estimate.Add(cmd, emu);
+
+            foreach (var token in Tokens)
+                if (token is GCDwell dwell)
+                    Estimate.AddDwell(token.LineNumber, dwell.Delay);
+
+            Estimate.Conclude();
+        }
+
         public double min_feed { get; private set; }
         public double max_feed { get; private set; }
 
@@ -246,11 +274,14 @@ namespace CNC.Core
                 // Calculate program limits (bounding box)
 
                 BoundingBox.Reset();
+                Estimate.Reset();
 
                 GCodeEmulator emu = new GCodeEmulator(true);
 
                 foreach (var cmd in emu.Execute(Tokens))
                 {
+                    Estimate.Add(cmd, emu);
+
                     if (cmd.Token is GCArc)
                         BoundingBox.AddBoundingBox((cmd.Token as GCArc).GetBoundingBox(emu.Plane, new double[] { cmd.Start.X, cmd.Start.Y, cmd.Start.Z }, emu.DistanceMode == DistanceMode.Incremental));
                     else if (cmd.Token is GCCubicSpline)
@@ -267,6 +298,12 @@ namespace CNC.Core
                 }
 
                 BoundingBox.Conclude();
+
+                // Dwells (G4) are not emitted as motion actions by the emulator, so add them here.
+                foreach (var token in Tokens)
+                    if (token is GCDwell dwell)
+                        Estimate.AddDwell(token.LineNumber, dwell.Delay);
+                Estimate.Conclude();
 
 #if DEBUG
                 stopWatch.Stop();

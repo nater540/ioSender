@@ -98,6 +98,7 @@ namespace CNC.Core
             StartFromBlock = new ActionCommand<int>(ExecuteStartFromBlock, canExecuteStartFromBlock);
 
             pollThread = new Thread(new ThreadStart(Poller.Run));
+            pollThread.IsBackground = true;
             pollThread.Start();
 
             _grblState.LastAlarm = 0;
@@ -134,7 +135,16 @@ namespace CNC.Core
 
         ~GrblViewModel()
         {
-            pollThread.Abort();
+            // Thread.Abort() is not supported on modern .NET; PollGrbl.Run() only
+            // arms a System.Timers.Timer and returns, so the poll thread is already
+            // finished here. Stop the timer cooperatively instead.
+            try
+            {
+                Poller?.SetState(0);
+            }
+            catch
+            {
+            }
         }
 
         private void ToolOffset_PropertyChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -532,6 +542,32 @@ namespace CNC.Core
         public GrblEncoderMode OverrideEncoderMode { get { return _encoder_ovr; } set { _encoder_ovr = value; OnPropertyChanged(); } }
 
         public string RunTime { get { return JobTimer.RunTime; } set { OnPropertyChanged(); } } // Cannot be set...
+
+        #region Job progress / ETA
+
+        // Live job progress and estimated-time values, computed in CNC.Controls.JobControl from
+        // the JobTimeEstimator profile and JobTimer elapsed time. Raw, serialization-friendly
+        // types so the planned local-network remote-monitoring sync can snapshot them directly.
+        private double _jobProgress = 0d;
+        private TimeSpan _jobEstimatedTotal = TimeSpan.Zero, _jobElapsed = TimeSpan.Zero, _jobEstimatedRemaining = TimeSpan.Zero;
+        private DateTime? _jobEstimatedCompletion = null;
+
+        public double JobProgress { get { return _jobProgress; } set { _jobProgress = value; OnPropertyChanged(); } }
+        public TimeSpan JobEstimatedTotal { get { return _jobEstimatedTotal; } set { _jobEstimatedTotal = value; OnPropertyChanged(); } }
+        public TimeSpan JobElapsed { get { return _jobElapsed; } set { _jobElapsed = value; OnPropertyChanged(); } }
+        public TimeSpan JobEstimatedRemaining { get { return _jobEstimatedRemaining; } set { _jobEstimatedRemaining = value; OnPropertyChanged(); } }
+        public DateTime? JobEstimatedCompletion { get { return _jobEstimatedCompletion; } set { _jobEstimatedCompletion = value; OnPropertyChanged(); } }
+
+        public void ResetJobProgress(double estimatedTotalSeconds = 0d)
+        {
+            JobEstimatedTotal = TimeSpan.FromSeconds(estimatedTotalSeconds > 0d ? estimatedTotalSeconds : 0d);
+            JobProgress = 0d;
+            JobElapsed = TimeSpan.Zero;
+            JobEstimatedRemaining = JobEstimatedTotal;
+            JobEstimatedCompletion = null;
+        }
+
+        #endregion
                                                                                                 // CO2 Laser
         public bool HasFans { get { return _hasFans; } set { _hasFans = value; OnPropertyChanged(); } }
         public bool Fan0 { get { return _fan0; } set { _fan0 = value; OnPropertyChanged(); } }

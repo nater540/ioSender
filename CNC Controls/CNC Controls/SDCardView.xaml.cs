@@ -44,6 +44,7 @@ using System.Windows.Input;
 using System.Threading;
 using System.Net;
 using Microsoft.Win32;
+using FluentFTP;
 using CNC.Core;
 
 namespace CNC.Controls
@@ -269,23 +270,21 @@ namespace CNC.Controls
 
                         try
                         {
-                            using (WebClient client = new WebClient())
-                            {
-                                int port = GrblSettings.GetInteger(grblHALSetting.FtpPort0);
-                                if(port == -1)
-                                    port = GrblSettings.GetInteger(grblHALSetting.FtpPort1);
-                                if (port == -1)
-                                    port = GrblSettings.GetInteger(grblHALSetting.FtpPort2);
-                                string path = string.Format("{0}{1}{2}", model.FsCwd, model.FsCwd.EndsWith("/") ? "" : "/", System.IO.Path.GetFileName(filename));
+                            // FTP support was removed from WebClient/WebRequest in modern .NET,
+                            // so the upload is handled by the FluentFTP library instead.
+                            int port = GrblSettings.GetInteger(grblHALSetting.FtpPort0);
+                            if(port == -1)
+                                port = GrblSettings.GetInteger(grblHALSetting.FtpPort1);
+                            if (port == -1)
+                                port = GrblSettings.GetInteger(grblHALSetting.FtpPort2);
+                            string path = string.Format("{0}{1}{2}", model.FsCwd, model.FsCwd.EndsWith("/") ? "" : "/", System.IO.Path.GetFileName(filename));
 
-                                client.Credentials = new NetworkCredential("grblHAL", "grblHAL");
-                                client.UploadFile(string.Format("ftp://{0}:{1}{2}", GrblInfo.IpAddress, port == -1 ? 21 : port, path), WebRequestMethods.Ftp.UploadFile, filename);
-                                ok = true;
+                            using (var client = new FtpClient(GrblInfo.IpAddress, "grblHAL", "grblHAL", port == -1 ? 21 : port))
+                            {
+                                client.Connect();
+                                ok = client.UploadFile(filename, path, FtpRemoteExists.Overwrite) == FtpStatus.Success;
+                                client.Disconnect();
                             }
-                        }
-                        catch (WebException ex)
-                        {
-                            model.Message = ex.Message.ToString() + " " + ((FtpWebResponse)ex.Response).StatusDescription;
                         }
                         catch (System.Exception ex)
                         {

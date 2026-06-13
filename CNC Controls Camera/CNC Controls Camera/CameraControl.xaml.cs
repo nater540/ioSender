@@ -37,18 +37,19 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 */
 
-using System.Drawing;
-using System.Drawing.Imaging;
-using System.IO;
+using System.Collections.Generic;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using AForge.Video.DirectShow;
 using CNC.Core;
 using System.Windows.Input;
 using System;
+
+// Camera capture is provided by OpenCvSharp4 (replacing the abandoned, framework-only
+// AForge.NET/DirectShow stack). Device friendly-name enumeration uses DirectShowLib,
+// whose VideoInputDevice enumeration order matches OpenCvSharp's DSHOW capture index.
 
 namespace CNC.Controls.Camera
 {
@@ -59,8 +60,9 @@ namespace CNC.Controls.Camera
     {
         private static System.Windows.Point crosshairCenter = new System.Windows.Point(640d / 2d, 480d / 2d);
 
-        VideoCaptureDevice videoSource = null;
-        public FilterInfoCollection LoaclWebCamsCollection;
+        private OpenCvSharp.VideoCapture capture = null;
+        private Thread grabThread = null;
+        private volatile bool grabbing = false;
 
         public delegate void MoveOffsetHandler(CameraMoveMode Mode, double XOffset, double YOffset);
         public event MoveOffsetHandler MoveOffset;
@@ -147,10 +149,13 @@ namespace CNC.Controls.Camera
             if (Cameras.Count > 0)
             {
                 Camera = Cameras[0];
-                if (AppConfig.Settings.Camera.SelectedCamera != string.Empty)
+                string saved = AppConfig.Settings.Camera.SelectedCamera;
+                if (saved != string.Empty)
                 {
-                    foreach (FilterInfo camera in Cameras)
-                        if (camera.MonikerString == AppConfig.Settings.Camera.SelectedCamera)
+                    // Match the persisted DevicePath. Also migrate a value saved by the old
+                    // AForge build (a DirectShow moniker string, which embeds the device path).
+                    foreach (CameraDevice camera in Cameras)
+                        if (camera.DevicePath == saved || (camera.DevicePath.Length > 0 && saved.Contains(camera.DevicePath)))
                             Camera = camera;
                 }
                 cbxCamera.SelectedItem = Camera;
@@ -216,22 +221,64 @@ namespace CNC.Controls.Camera
         }
         public CameraMoveMode Mode { get; set; } = CameraMoveMode.BothAxes;
         public bool HasCamera { get { return Cameras.Count > 0; } }
-        public bool IsCameraOpen { get { return videoSource != null; } }
-        public FilterInfoCollection Cameras { get; private set; } = new FilterInfoCollection(FilterCategory.VideoInputDevice);
-        public FilterInfo Camera { get; private set; }
+        public bool IsCameraOpen { get { return capture != null; } }
+        public List<CameraDevice> Cameras { get; private set; } = EnumerateCameras();
+        public CameraDevice Camera { get; private set; }
 
-        public bool OpenVideoSource(FilterInfo camera)
+        /// <summary>
+        /// A connected video capture device. Index is the OpenCvSharp/DirectShow capture
+        /// ordinal; DevicePath is a stable identifier persisted as the selected camera.
+        /// </summary>
+        public class CameraDevice
+        {
+            public int Index { get; set; }
+            public string Name { get; set; }
+            public string DevicePath { get; set; }
+        }
+
+        private static List<CameraDevice> EnumerateCameras()
+        {
+            var cameras = new List<CameraDevice>();
+
+            try
+            {
+                var devices = DirectShowLib.DsDevice.GetDevicesOfCat(DirectShowLib.FilterCategory.VideoInputDevice);
+                for (int i = 0; i < devices.Length; i++)
+                    cameras.Add(new CameraDevice { Index = i, Name = devices[i].Name, DevicePath = devices[i].DevicePath });
+            }
+            catch
+            {
+            }
+
+            return cameras;
+        }
+
+        public bool OpenVideoSource(CameraDevice camera)
         {
             CloseCurrentVideoSource();
 
             if (camera != null)
             {
-                videoSource = new VideoCaptureDevice(camera.MonikerString);
-                videoSource.Start();
-                videoSource.NewFrame += videoSource_NewFrame;
+                capture = new OpenCvSharp.VideoCapture(camera.Index, OpenCvSharp.VideoCaptureAPIs.DSHOW);
+
+                // Keep the 640x480 frame size the crosshair geometry is calibrated for.
+                capture.Set(OpenCvSharp.VideoCaptureProperties.FrameWidth, 640);
+                capture.Set(OpenCvSharp.VideoCaptureProperties.FrameHeight, 480);
+
+                if (capture.IsOpened())
+                {
+                    grabbing = true;
+                    grabThread = new Thread(GrabLoop) { IsBackground = true };
+                    grabThread.Start();
+                }
+                else
+                {
+                    capture.Dispose();
+                    capture = null;
+                }
             }
 
-            return videoSource != null && videoSource.IsRunning;
+            return capture != null && capture.IsOpened();
         }
 
         public bool OpenVideoSource()
@@ -241,27 +288,60 @@ namespace CNC.Controls.Camera
 
         public void CloseCurrentVideoSource()
         {
-            if (videoSource != null)
+            grabbing = false;
+
+            Thread t = grabThread;
+            grabThread = null;
+
+            if (t != null)
             {
-                videoSource.NewFrame -= videoSource_NewFrame;
-                videoSource.SignalToStop();
-
-                // wait ~5 seconds
-                for (int i = 0; i < 50; i++)
-                {
-                    if (!videoSource.IsRunning)
-                        break;
-                    Thread.Sleep(100);
-                }
-
-                if (videoSource.IsRunning)
-                    videoSource.Stop();
-
-                videoSource = null;
+                // GrabLoop owns the capture's lifetime and disposes it as it exits, so the closing
+                // thread must NOT dispose it here — if a frame Read blocks past the join timeout,
+                // disposing under it would be a use-after-dispose. Just drop our reference.
+                t.Join(2000);
+                capture = null;
+            }
+            else if (capture != null)
+            {
+                try { capture.Release(); } catch { }
+                try { capture.Dispose(); } catch { }
+                capture = null;
             }
         }
 
-        public void Overlay (BitmapImage bmp)
+        private void GrabLoop()
+        {
+            // Own a local reference so a concurrent Close()/reopen nulling the field can't make us
+            // dispose or read the wrong (or a freed) capture.
+            OpenCvSharp.VideoCapture cap = capture;
+
+            using (var frame = new OpenCvSharp.Mat())
+            {
+                while (grabbing && cap != null)
+                {
+                    try
+                    {
+                        if (cap.Read(frame) && !frame.Empty())
+                        {
+                            var bmp = OpenCvSharp.WpfExtensions.BitmapSourceConverter.ToBitmapSource(frame);
+                            bmp.Freeze();
+                            Dispatcher.BeginInvoke(new ThreadStart(delegate { Overlay(bmp); }));
+                        }
+                        else
+                            Thread.Sleep(10);
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                }
+            }
+
+            try { cap?.Release(); } catch { }
+            try { cap?.Dispose(); } catch { }
+        }
+
+        public void Overlay (BitmapSource bmp)
         {
             if (overlay == null)
             {
@@ -277,31 +357,6 @@ namespace CNC.Controls.Camera
                 r.DrawEllipse(null, pen, CrosshairPos, bmp.Height * GuideScale / 200d, bmp.Height * GuideScale / 200d);
             }
             overlay.Render(visual);
-        }
-
-        private void videoSource_NewFrame(object sender, AForge.Video.NewFrameEventArgs eventArgs)
-        {
-            try
-            {
-                BitmapImage bmp;
-                using (var bitmap = (Bitmap)eventArgs.Frame.Clone())
-                {
-                    bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    MemoryStream ms = new MemoryStream();
-                    bitmap.Save(ms, ImageFormat.Bmp);
-                    bmp.StreamSource = ms;
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.EndInit();
-
-                }
-                bmp.Freeze();
-                Dispatcher.BeginInvoke(new ThreadStart(delegate { Overlay(bmp); }));
-                //Dispatcher.BeginInvoke(new ThreadStart(delegate { frameHolder.Source = bmp; }));
-            }
-            catch
-            {
-            }
         }
 
         private void sldcircle_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -338,8 +393,8 @@ namespace CNC.Controls.Camera
             if(((ComboBox)sender).IsDropDownOpen && e.AddedItems.Count == 1)
             {
                 CloseCurrentVideoSource();
-                OpenVideoSource(e.AddedItems[0] as FilterInfo);
-                AppConfig.Settings.Camera.SelectedCamera = (e.AddedItems[0] as FilterInfo).MonikerString;
+                OpenVideoSource(e.AddedItems[0] as CameraDevice);
+                AppConfig.Settings.Camera.SelectedCamera = (e.AddedItems[0] as CameraDevice).DevicePath;
                 AppConfig.Settings.Save();
             }
         }

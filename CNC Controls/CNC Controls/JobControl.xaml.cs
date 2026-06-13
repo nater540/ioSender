@@ -252,10 +252,63 @@ namespace CNC.Controls
             }
         }
 
+        // EMA-smoothed correction factor (actual / estimated elapsed) for the live ETA.
+        private double etaCorrection = 1d;
+        // Estimated seconds already consumed at the job's start line (non-zero for start-from-block).
+        private double estDoneAtStart = 0d;
+
         private void RealtimeStatusProcessed(string response)
         {
             if (JobTimer.IsRunning && !JobTimer.IsPaused)
+            {
                 model.RunTime = JobTimer.RunTime;
+                UpdateJobProgress();
+            }
+        }
+
+        // Computes live percent-complete and ETA once per status poll. Uses the per-line time
+        // profile from JobTimeEstimator, indexed by the controller-reported line number (Ln:),
+        // and corrects the remaining estimate by the observed actual/estimated ratio so feed
+        // override and acceleration drift are absorbed. Falls back to block-count progress when
+        // no time estimate is available (e.g. settings absent, or controller-streamed SD job).
+        private void UpdateJobProgress()
+        {
+            TimeSpan elapsed = JobTimer.Elapsed;
+            model.JobElapsed = elapsed;
+
+            double estTotal = GCode.File.EstimatedSeconds;
+            double blockFraction = model.Blocks > 0 ? (double)model.BlockExecuting / model.Blocks : 0d;
+
+            if (estTotal > 0d)
+            {
+                // Prefer the per-line time profile; fall back to block fraction when there is no
+                // usable profile (no Ln: report yet, or an execution-reordered program e.g. subroutines).
+                double estDone = GCode.File.HasUsableTimeProfile
+                    ? GCode.File.EstimatedSecondsAtLine((uint)Math.Max(0, model.LineNumber))
+                    : 0d;
+
+                if (estDone <= estDoneAtStart && blockFraction > 0d)
+                    estDone = estTotal * blockFraction;
+
+                double actual = elapsed.TotalSeconds;
+                double estProgressed = estDone - estDoneAtStart;   // estimate consumed since job start
+                if (estProgressed > 1d && actual > 1d)
+                {
+                    double instant = Math.Max(0.25d, Math.Min(4d, actual / estProgressed));
+                    etaCorrection = etaCorrection * 0.8d + instant * 0.2d;
+                }
+
+                double remaining = Math.Max(0d, estTotal - estDone) * etaCorrection;
+
+                model.JobProgress = Math.Max(0d, Math.Min(100d, estDone / estTotal * 100d));
+                model.JobEstimatedRemaining = TimeSpan.FromSeconds(remaining);
+                model.JobEstimatedCompletion = DateTime.Now.AddSeconds(remaining);
+            }
+            else if (model.Blocks > 0)
+            {
+                // No time estimate available: show block-count progress only.
+                model.JobProgress = Math.Max(0d, Math.Min(100d, blockFraction * 100d));
+            }
         }
 
         private void OnDataContextPropertyChanged(object sender, PropertyChangedEventArgs e)
@@ -526,6 +579,9 @@ namespace CNC.Controls
                 }
                 else if (model.IsSDCardJob)
                 {
+                    etaCorrection = 1d;
+                    estDoneAtStart = 0d;
+                    model.ResetJobProgress(GCode.File.IsLoaded ? GCode.File.EstimatedSeconds : 0d);
                     Comms.com.WriteCommand(GrblConstants.CMD_SDCARD_RUN + model.FileName.Substring(7));
                 }
                 else
@@ -538,6 +594,13 @@ namespace CNC.Controls
                     job.NextRow = GCode.File.Data[job.CurrBlock];
                     Comms.com.PurgeQueue();
                     JobTimer.Start();
+                    // If the estimate was built before the controller's max-rate settings were known
+                    // (file opened before connecting), recompute now so rapid moves count.
+                    if (!GCode.File.RapidRatesKnown)
+                        GCode.File.RecomputeEstimate();
+                    etaCorrection = 1d;
+                    estDoneAtStart = GCode.File.EstimatedSecondsAtLine(GCode.File.Data[fromBlock].LineNum);
+                    model.ResetJobProgress(GCode.File.EstimatedSeconds);
                     streamingHandler.Call(StreamingState.Send, false);
                     if ((job.IsChecking = model.GrblState.State == GrblStates.Check))
                         model.Message = (string)FindResource("Checking");
@@ -899,6 +962,15 @@ namespace CNC.Controls
                 {
                     case StreamingState.Idle:
                         model.RunTime = JobTimer.RunTime;
+                        if (job.Transferred && !job.HasError)   // completed normally
+                        {
+                            model.JobElapsed = JobTimer.Elapsed;
+                            model.JobProgress = 100d;
+                            model.JobEstimatedRemaining = TimeSpan.Zero;
+                            model.JobEstimatedCompletion = null;
+                        }
+                        else                                    // stopped/cancelled: clear to a consistent idle state
+                            model.ResetJobProgress();
                         JobTimer.Stop();
                         RewindFile();
                         SetStreamingHandler(StreamingHandler.Idle);

@@ -26,6 +26,9 @@
         <system:String x:Uid="str_runTime" x:Key="RunTime">Run time: {0}</system:String>
         <cnccontrols:BlocksToStringConverter x:Key="BlocksToStringConverter" />
         <cnccontrols:LogicalNotConverter x:Key="BooleanConverter" />
+        <cnccontrols:TimeSpanToStringConverter x:Key="TimeSpanToStringConverter" />
+        <cnccontrols:DateTimeToShortTimeConverter x:Key="DateTimeToShortTimeConverter" />
+        <BooleanToVisibilityConverter x:Key="BoolToVisConverter" />
     </Window.Resources>
     <Window.DataContext>
         <cnccore:GrblViewModel />
@@ -71,6 +74,8 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                     </Grid>
                 </ItemsPanelTemplate>
@@ -91,10 +96,20 @@
             </StatusBarItem>
             <Separator Grid.Column="3" />
             <StatusBarItem Grid.Column="4">
-                <TextBlock x:Uid="lbl_runtime" Text="{Binding Path=RunTime, StringFormat={StaticResource RunTime}}" TextWrapping="NoWrap" Padding="2,0"/>
+                <StackPanel Orientation="Horizontal" Visibility="{Binding Path=IsJobRunning, Converter={StaticResource BoolToVisConverter}}">
+                    <TextBlock x:Uid="lbl_jobProgress" ToolTip="Job progress" Text="{Binding Path=JobProgress, StringFormat={}{0:0} %}" TextWrapping="NoWrap" Padding="2,0"/>
+                    <TextBlock Text="•" Foreground="Gray" Padding="3,0"/>
+                    <TextBlock x:Uid="lbl_etaRemaining" ToolTip="Estimated time remaining" Text="{Binding Path=JobEstimatedRemaining, Converter={StaticResource TimeSpanToStringConverter}}" TextWrapping="NoWrap" Padding="2,0"/>
+                    <TextBlock Text="•" Foreground="Gray" Padding="3,0"/>
+                    <TextBlock x:Uid="lbl_etaCompletion" ToolTip="Estimated completion time" Text="{Binding Path=JobEstimatedCompletion, Converter={StaticResource DateTimeToShortTimeConverter}}" TextWrapping="NoWrap" Padding="2,0"/>
+                </StackPanel>
             </StatusBarItem>
             <Separator Grid.Column="5" />
             <StatusBarItem Grid.Column="6">
+                <TextBlock x:Uid="lbl_runtime" Text="{Binding Path=RunTime, StringFormat={StaticResource RunTime}}" TextWrapping="NoWrap" Padding="2,0"/>
+            </StatusBarItem>
+            <Separator Grid.Column="7" />
+            <StatusBarItem Grid.Column="8">
                 <TextBlock x:Uid="lbl_jogStep" ToolTip="Distance for keyboard step jog (with &lt;CTRL&gt; modifier)." Text="{Binding Path=JogStep, StringFormat={StaticResource JogStep}}" HorizontalAlignment="Right" TextWrapping="NoWrap" Margin="4,0"/>
             </StatusBarItem>
         </StatusBar>

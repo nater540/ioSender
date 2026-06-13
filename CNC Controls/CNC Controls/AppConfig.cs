@@ -523,11 +523,7 @@ namespace CNC.Controls
                 if (char.IsDigit(Base.PortParams[0])) // We have an IP address
                     new TelnetStream(Base.PortParams, dispatcher);
                 else
-#if USEELTIMA
-                    new EltimaStream(Config.PortParams, Config.ResetDelay, dispatcher);
-#else
                     new SerialStream(Base.PortParams, Base.ResetDelay, dispatcher);
-#endif
             }
 
             if ((Comms.com == null || !Comms.com.IsOpen) && string.IsNullOrEmpty(port))
@@ -549,11 +545,7 @@ namespace CNC.Controls
                     if (char.IsDigit(port[0])) // We have an IP address
                         new TelnetStream(Base.PortParams, dispatcher);
                     else
-#if USEELTIMA
-                        new EltimaStream(Config.PortParams, Config.ResetDelay, dispatcher);
-#else
                         new SerialStream(Base.PortParams, Base.ResetDelay, dispatcher);
-#endif
                     Save(CNC.Core.Resources.IniFile);
                 }
             }

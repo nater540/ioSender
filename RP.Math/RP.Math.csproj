@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Vendored copy of Richard Potter's RP.Math.Vector3 (https://github.com/dickiepotter/Vector),
+    licensed under the Code Project Open License (CPOL) 1.02 - see LICENSE.txt.
+    Brought in-repo during the .NET 10 migration to replace the external
+    ..\..\Vector-master\RP.Math.Vector3\bin\Release\RP.Math.Vector3.dll HintPath reference.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>RP.Math.Vector3</AssemblyName>
+    <RootNamespace>RP.Math</RootNamespace>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="LICENSE.txt" />
+  </ItemGroup>
+
+</Project>

@@ -1,13 +1,17 @@
-﻿/*
+/*
  * WebsocketStream.cs - part of CNC Controls library
  *
- * v0.41 / 2022-09-03 / Io Engineering (Terje Io)
+ * v0.47 / 2026-06-11 / Io Engineering (Terje Io)
+ *
+ * Reimplemented on the built-in System.Net.WebSockets.ClientWebSocket so the
+ * external websocket-sharp dependency is no longer required (and the code runs
+ * on modern .NET). Structure mirrors TelnetStream.
  *
  */
 
 /*
 
-Copyright (c) 2018-2022, Io Engineering (Terje Io)
+Copyright (c) 2018-2026, Io Engineering (Terje Io)
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without modification,
@@ -39,15 +43,21 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 using System;
 using System.Text;
+using System.Net.WebSockets;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Threading;
-using WebSocketSharp;
 
 namespace CNC.Core
 {
 #if USEWEBSOCKET
     public class WebsocketStream : StreamComms
     {
-        private WebSocket websocket = null;
+        private ClientWebSocket websocket = null;
+        private CancellationTokenSource cts = null;
+        private readonly byte[] buffer = new byte[512];
+        private readonly object sendLock = new object();    // ClientWebSocket forbids overlapping sends
+        private readonly object closeLock = new object();   // makes teardown idempotent / thread-safe
         private volatile bool _isOpen = false;
         private volatile Comms.State state = Comms.State.ACK;
         private StringBuilder input = new StringBuilder(1024);
@@ -61,22 +71,28 @@ namespace CNC.Core
             Reply = string.Empty;
             Dispatcher = dispatcher;
 
+            if (!(host.StartsWith("ws://") || host.StartsWith("wss://")))
+                host = "ws://" + host;
+
             try
             {
-                websocket = new WebSocketSharp.WebSocket(host);
-                websocket.OnMessage += OnMessage;
-                websocket.OnOpen += OnOpen;
-                websocket.OnClose += OnClose;
-                websocket.Connect();
+                cts = new CancellationTokenSource();
+                websocket = new ClientWebSocket();
+                // Bounded connect so an unreachable host can't block the UI thread indefinitely.
+                using (var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                    websocket.ConnectAsync(new Uri(host), connectCts.Token).GetAwaiter().GetResult();
+                if ((_isOpen = websocket.State == WebSocketState.Open))
+                    Task.Run(ReadLoop);
             }
             catch
             {
+                Cleanup(false);   // dispose the half-open socket on connect failure/timeout
             }
         }
 
         ~WebsocketStream()
         {
-            Close();
+            Cleanup(false);   // never block the finalizer thread on a network round-trip
         }
 
         public Comms.StreamType StreamType { get { return Comms.StreamType.Websocket; } }
@@ -96,11 +112,42 @@ namespace CNC.Core
 
         public void Close()
         {
-            if (IsOpen)
+            Cleanup(true);
+        }
+
+        // Tears down the socket and cancellation source exactly once, regardless of who initiates
+        // (explicit Close, server-side close detected in ReadLoop, connect failure, or finalizer).
+        // graceful=true attempts the close handshake; graceful=false aborts (used off the UI/finalizer
+        // thread to avoid blocking on a network round-trip).
+        private void Cleanup(bool graceful)
+        {
+            lock (closeLock)
             {
-                websocket.OnMessage -= OnMessage;
-                websocket.OnOpen -= OnOpen;
-                websocket.Close();
+                _isOpen = false;
+
+                ClientWebSocket ws = websocket;
+                CancellationTokenSource c = cts;
+                websocket = null;
+                cts = null;
+
+                if (c != null)
+                    try { c.Cancel(); } catch { }
+
+                if (ws != null)
+                {
+                    try
+                    {
+                        if (graceful && ws.State == WebSocketState.Open)
+                            ws.CloseAsync(WebSocketCloseStatus.NormalClosure, string.Empty, CancellationToken.None).GetAwaiter().GetResult();
+                        else
+                            ws.Abort();
+                    }
+                    catch { }
+                    try { ws.Dispose(); } catch { }
+                }
+
+                if (c != null)
+                    try { c.Dispose(); } catch { }
             }
         }
 
@@ -116,19 +163,37 @@ namespace CNC.Core
 
         public void WriteByte(byte data)
         {
-            websocket.Send(new byte[1] { data });
+            Send(new byte[1] { data }, 1);
         }
 
         public void WriteBytes(byte[] bytes, int len)
         {
-            websocket.Send(bytes);
+            Send(bytes, len);
         }
 
         public void WriteString(string data)
         {
             byte[] bytes = Encoding.Default.GetBytes(data);
 
-            websocket.Send(bytes);
+            Send(bytes, bytes.Length);
+        }
+
+        private void Send(byte[] bytes, int len)
+        {
+            ClientWebSocket ws = websocket;
+            if (ws == null)
+                return;
+
+            try
+            {
+                // ClientWebSocket allows only one outstanding send; serialize concurrent senders
+                // (status poller thread + UI thread) so real-time commands aren't dropped.
+                lock (sendLock)
+                    ws.SendAsync(new ArraySegment<byte>(bytes, 0, len), WebSocketMessageType.Binary, true, CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch
+            {
+            }
         }
 
         public void WriteCommand(string command)
@@ -181,18 +246,6 @@ namespace CNC.Core
             return Reply;
         }
 
-        private void OnOpen(object sender, EventArgs e)
-        {
-            _isOpen = true;
-        }
-
-        private void OnClose(object sender, CloseEventArgs e)
-        {
-            _isOpen = false;
-            websocket.OnClose -= OnClose;
-            websocket = null;
-        }
-
         private int gp()
         {
             int pos = 0; bool found = false;
@@ -203,16 +256,38 @@ namespace CNC.Core
             return found ? pos - 1 : 0;
         }
 
-        private void OnMessage(object sender, MessageEventArgs e)
+        private async Task ReadLoop()
+        {
+            // Snapshot the socket/token so a concurrent Cleanup() nulling the fields can't NRE here.
+            ClientWebSocket ws = websocket;
+            CancellationToken token = cts?.Token ?? CancellationToken.None;
+
+            try
+            {
+                while (_isOpen && ws != null && ws.State == WebSocketState.Open)
+                {
+                    WebSocketReceiveResult result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), token);
+
+                    if (result.MessageType == WebSocketMessageType.Close)
+                        break;
+
+                    Process(buffer, result.Count);
+                }
+            }
+            catch
+            {
+            }
+
+            Cleanup(false);   // server-initiated close / error: release the socket and CTS
+        }
+
+        private void Process(byte[] buf, int bytesAvailable)
         {
             int pos = 0;
 
             lock (input)
             {
-                if (e.IsText)
-                    input.Append(e.Data);
-                else
-                    input.Append(Encoding.Default.GetString(e.RawData, 0, e.RawData.Length));
+                input.Append(Encoding.ASCII.GetString(buf, 0, bytesAvailable));
 
                 if (EventMode)
                 {
